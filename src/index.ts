@@ -4,7 +4,7 @@
  * Heavily inspired by amosblomqvist/pi-subagents.
  *
  * Key differences:
- * - Agents loaded from ~/.pi/agent/extensions/agents/ (central location)
+ * - Agents loaded from workspace/user defaults or agents.paths in Pi settings
  * - No hard-coded extension paths — assumes tools are globally registered
  *   Child pi processes inherit all registered extensions; --tools allowlist
  *   controls what the LLM actually sees.
@@ -84,8 +84,8 @@ interface ExtensionConfig {
 	maxConcurrency?: number;
 }
 
-/** Central agents directory — user places their .md agent definitions here. */
-const AGENTS_DIR = path.join(os.homedir(), ".pi", "agent", "extensions", "agents");
+const PI_AGENT_DIR = path.join(os.homedir(), ".pi", "agent");
+const USER_SETTINGS_PATH = path.join(PI_AGENT_DIR, "settings.json");
 const EXT_DIR = path.dirname(new URL(import.meta.url).pathname);
 const CONFIG_PATH = path.join(EXT_DIR, "config.json");
 const DEFAULT_MAX_CONCURRENCY = 4;
@@ -128,33 +128,70 @@ export function unregisterAgent(name: string): void {
 // Global bridge for other jiti-loaded extensions.
 (globalThis as any).__pi_subagents = { registerAgent, unregisterAgent };
 
-export function loadAgents(): AgentConfig[] {
+function configuredAgentPaths(workspaceRoot: string): string[] {
+	try {
+		const settings = JSON.parse(fs.readFileSync(USER_SETTINGS_PATH, "utf-8")) as {
+			agents?: { paths?: unknown };
+		};
+		if (settings.agents && Array.isArray(settings.agents.paths)) {
+			return settings.agents.paths.filter((entry): entry is string => typeof entry === "string");
+		}
+	} catch {}
+
+	return [path.join(workspaceRoot, ".pi", "agents"), path.join(PI_AGENT_DIR, "agents")];
+}
+
+function resolveAgentPath(agentPath: string, workspaceRoot: string): string {
+	if (agentPath === "~") return os.homedir();
+	if (agentPath.startsWith("~/") || agentPath.startsWith("~\\")) {
+		return path.join(os.homedir(), agentPath.slice(2));
+	}
+	return path.isAbsolute(agentPath) ? agentPath : path.resolve(workspaceRoot, agentPath);
+}
+
+export function loadAgents(workspaceRoot = process.cwd()): AgentConfig[] {
 	const loaded: AgentConfig[] = [];
-	if (!fs.existsSync(AGENTS_DIR)) return loaded;
-	for (const entry of fs.readdirSync(AGENTS_DIR)) {
-		if (!entry.endsWith(".md")) continue;
-		const filePath = path.join(AGENTS_DIR, entry);
-		const content = fs.readFileSync(filePath, "utf-8");
-		const { frontmatter, body } = parseFrontmatter<Record<string, string>>(content);
-		if (!frontmatter["name"]) continue;
-		const tools = (frontmatter["tools"] || "")
-			.split(",")
-			.map((t) => t.trim())
-			.filter(Boolean);
-		const rawSub = frontmatter["subagent_agents"];
-		const subagentAgents = rawSub
-			? rawSub.split(",").map((t) => t.trim()).filter(Boolean)
-			: undefined;
-		loaded.push({
-			name: frontmatter["name"],
-			description: frontmatter["description"] || "",
-			tools,
-			model: frontmatter["model"] || "anthropic/claude-sonnet-4-6",
-			thinking: frontmatter["thinking"] || "medium",
-			systemPrompt: body,
-			filePath,
-			...(subagentAgents ? { subagentAgents } : {}),
-		});
+	const names = new Set<string>();
+
+	for (const configuredPath of configuredAgentPaths(workspaceRoot)) {
+		const agentDir = resolveAgentPath(configuredPath, workspaceRoot);
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(agentDir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+
+		for (const entry of entries) {
+			if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+			const filePath = path.join(agentDir, entry.name);
+			let content: string;
+			try {
+				content = fs.readFileSync(filePath, "utf-8");
+				const { frontmatter, body } = parseFrontmatter<Record<string, string>>(content);
+				const name = frontmatter["name"];
+				if (!name || names.has(name)) continue;
+				const tools = (frontmatter["tools"] || "")
+					.split(",")
+					.map((t) => t.trim())
+					.filter(Boolean);
+				const rawSub = frontmatter["subagent_agents"];
+				const subagentAgents = rawSub
+					? rawSub.split(",").map((t) => t.trim()).filter(Boolean)
+					: undefined;
+				loaded.push({
+					name,
+					description: frontmatter["description"] || "",
+					tools,
+					model: frontmatter["model"] || "anthropic/claude-sonnet-4-6",
+					thinking: frontmatter["thinking"] || "medium",
+					systemPrompt: body,
+					filePath,
+					...(subagentAgents ? { subagentAgents } : {}),
+				});
+				names.add(name);
+			} catch {}
+		}
 	}
 	return loaded;
 }
@@ -642,7 +679,7 @@ function renderAgentProgress(
 export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
 	const semaphore = new Semaphore(config.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
-	agents = loadAgents();
+	agents = loadAgents(process.cwd());
 
 	// Filter registry if spawned as a restricted child.
 	if (SUBAGENT_ALLOWLIST) {

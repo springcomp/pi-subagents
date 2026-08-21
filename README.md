@@ -8,7 +8,7 @@ Inspired by [amosblomqvist/pi-subagents](https://github.com/amosblomqvist/pi-sub
 
 | Concern | Upstream | This extension |
 |---------|----------|----------------|
-| Agent location | `./agents/` next to `index.ts` | `~/.pi/agent/extensions/agents/` (central) |
+| Agent location | `./agents/` next to `index.ts` | Workspace/user defaults or `agents.paths` from `~/.pi/agent/settings.json` |
 | Custom tool resolution | Hard-coded `CUSTOM_TOOL_EXTENSIONS` paths | None — child pi processes inherit globally registered extensions |
 | Child process isolation | `--no-extensions` + explicit `--extension` per tool | Inherits all extensions; `--tools` allowlist controls LLM access |
 | Package | Single `index.ts` (jiti) | pnpm TypeScript package, compiled to `dist/index.js` |
@@ -42,14 +42,31 @@ pi -e C:/Projects/springcomp/pi/pi-subagents/dist/index.js
 
 ### 3. Place agent definitions
 
-Create Markdown files with YAML frontmatter in `~/.pi/agent/extensions/agents/`:
+Agent definitions are loaded at extension startup.
+
+Without `agents.paths`, agent definitions load from these directories, in order:
 
 ```
-~/.pi/agent/extensions/agents/
-  scout.md
-  researcher.md
-  worker.md
+<workspace>/.pi/agents/
+~/.pi/agent/agents/
 ```
+
+Workspace agents therefore override user agents with the same `name`.
+
+You can replace these defaults in `~/.pi/agent/settings.json`:
+
+```json
+{
+  "agents": {
+    "paths": [
+      ".pi/agents",
+      "~/.pi/agent/agents"
+    ]
+  }
+}
+```
+
+`agents.paths` is an ordered list of directories containing `.md` files. Relative paths resolve from workspace root; `~` and absolute paths are supported. Specifying the list replaces defaults, including with an empty list. Duplicate agent names use first definition. Missing or unreadable paths are silently skipped.
 
 Frontmatter fields:
 
