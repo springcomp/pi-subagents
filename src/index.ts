@@ -32,8 +32,8 @@ export interface AgentConfig {
 	name: string;
 	description: string;
 	tools: string[];
-	model: string;
-	thinking: string;
+	model?: string;
+	thinking?: string;
 	systemPrompt: string;
 	filePath: string;
 	/**
@@ -183,8 +183,8 @@ export function loadAgents(workspaceRoot = process.cwd()): AgentConfig[] {
 					name,
 					description: frontmatter["description"] || "",
 					tools,
-					model: frontmatter["model"] || "anthropic/claude-sonnet-4-6",
-					thinking: frontmatter["thinking"] || "medium",
+					...(frontmatter["model"] ? { model: frontmatter["model"] } : {}),
+					...(frontmatter["thinking"] ? { thinking: frontmatter["thinking"] } : {}),
 					systemPrompt: body,
 					filePath,
 					...(subagentAgents ? { subagentAgents } : {}),
@@ -343,6 +343,7 @@ export class Semaphore {
 async function buildPiArgs(
 	agent: AgentConfig,
 	task: string,
+	inherited: { model?: string; thinking?: string } = {},
 ): Promise<{ args: string[]; tempDir: string; childEnv: NodeJS.ProcessEnv | undefined }> {
 	const piBin = resolvePiBinary();
 	const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-sub-"));
@@ -364,8 +365,10 @@ async function buildPiArgs(
 		args.push("--no-tools");
 	}
 
-	args.push("--models", agent.model);
-	args.push("--thinking", agent.thinking);
+	const model = agent.model ?? inherited.model ?? "anthropic/claude-sonnet-4-6";
+	const thinking = agent.thinking ?? inherited.thinking ?? "medium";
+	args.push("--models", model);
+	args.push("--thinking", thinking);
 	args.push("--append-system-prompt", promptPath);
 
 	// Large tasks written to file.
@@ -397,8 +400,9 @@ async function runSubagent(
 	cwd: string,
 	signal: AbortSignal | undefined,
 	onUpdate?: (progress: AgentProgress, usage: AgentResult["usage"]) => void,
+	inherited: { model?: string; thinking?: string } = {},
 ): Promise<AgentResult> {
-	const { args, tempDir, childEnv } = await buildPiArgs(agent, task);
+	const { args, tempDir, childEnv } = await buildPiArgs(agent, task, inherited);
 	const command = args[0]!;
 	const spawnArgs = args.slice(1);
 
@@ -722,7 +726,9 @@ export default function (pi: ExtensionAPI) {
 				throw new Error(`Unknown agent: ${params.agent}. Available: ${available}`);
 			}
 
-			const [provider, modelId] = (agent.model || "").split("/");
+			const inheritedModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+			const effectiveModel = agent.model ?? inheritedModel;
+			const [provider, modelId] = (effectiveModel || "").split("/");
 			const contextWindow =
 				provider && modelId ? ctx.modelRegistry.find(provider, modelId)?.contextWindow : undefined;
 
@@ -731,7 +737,7 @@ export default function (pi: ExtensionAPI) {
 				task: params.task,
 				output: "",
 				exitCode: -1,
-				model: agent.model,
+				model: effectiveModel,
 				contextWindow,
 				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
 				progress: {
@@ -754,6 +760,9 @@ export default function (pi: ExtensionAPI) {
 						content: [{ type: "text", text: "(running...)" }],
 						details: { results: [liveResult] },
 					});
+				}, {
+					model: inheritedModel,
+					thinking: ctx.thinkingLevel,
 				}),
 			);
 
